@@ -239,15 +239,74 @@ def _maya_synthesize(maya_url, text, prompt_text, prompt_wav, language, seed, sp
     return output_path
 
 
+def _voicestudio_synthesize(url, api_key, text, prompt_text, prompt_wav, language,
+                            seed, speed, emotion, instruction):
+    """Clone the selected reference through VoiceStudio's form-based API."""
+    base = url.rstrip('/')
+    if not prompt_wav or not prompt_text or not prompt_text.strip():
+        raise gr.Error("VoiceStudio cloning needs reference audio and its exact transcript.")
+    try:
+        status = requests.get(f"{base}/health", timeout=5)
+        status.raise_for_status()
+    except requests.RequestException as exc:
+        raise gr.Error(f"VoiceStudio is not reachable at {base}: {exc}") from exc
+    clean_text = _maya_clean_text(text)
+    if not clean_text:
+        raise gr.Error("Enter words to synthesize.")
+    target_language = MAYA_LANGUAGES.get(language) or _detect_language(clean_text)
+    data = {
+        "text": clean_text,
+        "language": target_language,
+        "ref_text": prompt_text.strip(),
+        "engine": "omnivoice",
+        "speed": str(min(max(float(speed or 1.0), 0.5), 2.0)),
+        "num_step": "16",
+    }
+    normalized_seed = webui._normalize_seed(seed)
+    if normalized_seed:
+        data["seed"] = str(normalized_seed)
+    # CosyVoice prompts and Maya tags are not VoiceStudio instructions.
+    # OmniVoice accepts a constrained attribute vocabulary; keep voice identity
+    # neutral unless the user explicitly asks for its supported whisper style.
+    if emotion == "🤫 Soft / Gentle Whisper" or (instruction or "").strip().lower() in ("whisper", "[whispers]"):
+        data["instruct"] = "whisper"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        with open(prompt_wav, "rb") as reference:
+            response = requests.post(
+                f"{base}/generate", data=data,
+                files={"ref_audio": (os.path.basename(prompt_wav), reference,
+                                      mimetypes.guess_type(prompt_wav)[0] or "application/octet-stream")},
+                headers=headers, timeout=600,
+            )
+        if not response.ok:
+            raise gr.Error(f"VoiceStudio synthesis failed ({response.status_code}): {response.text[:300]}")
+        if int(response.headers.get("X-OmniVoice-Dropped-Chunks", "0") or 0) > 0:
+            raise gr.Error("VoiceStudio skipped part of the text. Shorten the input or retry; incomplete audio was discarded.")
+        try:
+            info = sf.info(io.BytesIO(response.content))
+            if info.frames <= 0:
+                raise ValueError("empty audio")
+        except Exception as exc:
+            raise gr.Error("VoiceStudio returned no playable audio.") from exc
+        fd, output_path = tempfile.mkstemp(suffix=".wav", prefix="voicestudio_")
+        with os.fdopen(fd, "wb") as output:
+            output.write(response.content)
+        return output_path
+    except requests.RequestException as exc:
+        raise gr.Error(f"VoiceStudio connection failed: {exc}") from exc
+
+
 def build_and_launch(port=50001, backend_url="http://localhost:50000", standalone=False,
                      model_dir="pretrained_models/CosyVoice2-0.5B",
-                     indic_model_dir="pretrained_models/dhee-pravega-tts", maya_url=None):
+                     indic_model_dir="pretrained_models/dhee-pravega-tts", maya_url=None,
+                     voicestudio_url=None, voicestudio_api_key=None, no_fallback=False):
     use_remote_backend = (not standalone) and _backend_is_up(backend_url)
 
     if use_remote_backend:
         logging.info(f"Connected to primary engine backend at {backend_url} (0 MB extra VRAM).")
-    elif maya_url:
-        logging.info("Maya mode enabled; CosyVoice will use the primary backend when available.")
+    elif maya_url or voicestudio_url or no_fallback:
+        logging.info("Remote speech engine mode; CosyVoice will use the primary backend when available.")
     else:
         logging.info(f"Loading standalone engines from {model_dir} & {indic_model_dir}...")
         webui.cosyvoice_en = AutoModel(model_dir=model_dir)
@@ -448,13 +507,14 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
 
                 with gr.Accordion("⚙️ Advanced Settings (Mode, Speed, Seed)", open=False):
                     engine = gr.Radio(
-                        choices=["CosyVoice"] + (["Maya 2 Native"] if maya_url else []),
+                        choices=["CosyVoice"] + (["Maya 2 Native"] if maya_url else [])
+                                + (["VoiceStudio"] if voicestudio_url else []),
                         value="Maya 2 Native" if maya_url else "CosyVoice",
                         label="Voice Engine",
                     )
                     language = gr.Dropdown(
                         choices=["Auto (from text)"] + list(MAYA_LANGUAGES), value="Auto (from text)",
-                        label="Maya Output Language (used only with Maya)",
+                        label="Output Language (Maya / VoiceStudio)",
                     )
                     mode_checkbox_group = gr.Radio(
                         choices=active_modes,
@@ -499,8 +559,10 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
                 generate_button = gr.Button("🎙️ Generate Audio", variant="primary", size="lg", elem_id="gen-btn")
                 audio_output = gr.Audio(label="Generated Speech", autoplay=True, elem_id="out-audio")
 
-        def on_auto_tag(text, current_mode):
+        def on_auto_tag(text, current_mode, current_engine):
             webui.validate_tts_text(text)
+            if current_engine == "VoiceStudio":
+                raise gr.Error("AI Auto-Tag uses CosyVoice markup. Choose neutral or whisper for VoiceStudio.")
             tagged, instr = webui.auto_tag_text_with_llm(text)
             matched = _match_preset_label(instr)
             new_mode = current_mode if current_mode in active_modes else '3s Rapid Voice Clone'
@@ -508,7 +570,7 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
 
         auto_tag_btn.click(
             fn=on_auto_tag,
-            inputs=[tts_text, mode_checkbox_group],
+            inputs=[tts_text, mode_checkbox_group, engine],
             outputs=[tts_text, instruct_text, emotion_preset, mode_checkbox_group]
         )
 
@@ -538,7 +600,12 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
 
         def on_preset_select(choice, text, current_mode, current_engine):
             new_mode = current_mode if current_mode in active_modes else '3s Rapid Voice Clone'
-            instr = MAYA_PRESET_TAGS.get(choice, "") if current_engine == "Maya 2 Native" else preset_map.get(choice, "")
+            if current_engine == "Maya 2 Native":
+                instr = MAYA_PRESET_TAGS.get(choice, "")
+            elif current_engine == "VoiceStudio":
+                instr = "whisper" if choice == "🤫 Soft / Gentle Whisper" else ""
+            else:
+                instr = preset_map.get(choice, "")
             return text, instr, gr.update(value=choice), new_mode
 
         emotion_preset.select(
@@ -551,6 +618,9 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
             if chosen == "Maya 2 Native":
                 return gr.update(value="", label="Maya Style Tag (Optional — Best Effort)",
                                  placeholder="Choose a preset or enter [whispers], [sad], [excited], etc.")
+            if chosen == "VoiceStudio":
+                return gr.update(value="", label="VoiceStudio Style (Optional)",
+                                 placeholder="Neutral matches the reference; whisper is supported.")
             return gr.update(value="", label="Style / Emotion Instruction (Optional — English Only)",
                              placeholder="Choose a preset or enter a CosyVoice style instruction.")
 
@@ -575,6 +645,10 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
                                             saved_voice_choice)
                 except requests.RequestException as exc:
                     raise gr.Error(f"Maya connection failed: {exc}") from exc
+            if engine == "VoiceStudio":
+                return _voicestudio_synthesize(voicestudio_url, voicestudio_api_key,
+                                               tts_text, prompt_text, prompt_wav, language,
+                                               seed, speed, emotion_preset, instruct_text)
             if not standalone and _backend_is_up(backend_url):
                 client = Client(backend_url)
                 wav_arg = handle_file(prompt_wav) if prompt_wav else None
@@ -593,7 +667,7 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
                 )
                 return out_path
 
-            if maya_url:
+            if maya_url or voicestudio_url or no_fallback:
                 raise gr.Error("CosyVoice backend is not running on port 50000. Start it before selecting CosyVoice.")
 
             # Standalone local fallback when primary port 50000 is not running
@@ -638,6 +712,9 @@ if __name__ == '__main__':
     parser.add_argument('--model_dir', type=str, default='pretrained_models/CosyVoice2-0.5B')
     parser.add_argument('--indic_model_dir', type=str, default='pretrained_models/dhee-pravega-tts')
     parser.add_argument('--maya_url', type=str, default=None)
+    parser.add_argument('--voicestudio_url', type=str, default=None)
+    parser.add_argument('--no_fallback', action='store_true',
+                        help='Do not load CosyVoice models inside Blue if the backend is unavailable')
     args = parser.parse_args()
 
     build_and_launch(
@@ -647,4 +724,7 @@ if __name__ == '__main__':
         model_dir=args.model_dir,
         indic_model_dir=args.indic_model_dir,
         maya_url=args.maya_url,
+        voicestudio_url=args.voicestudio_url,
+        voicestudio_api_key=os.getenv("VOICESTUDIO_API_KEY", ""),
+        no_fallback=args.no_fallback,
     )

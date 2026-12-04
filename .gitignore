@@ -10,6 +10,11 @@ __pycache__/
 # PyCharm files
 .idea
 
+# Local server configuration and credentials
+.env
+.env.*
+!.env.example
+
 # Eclipse Project settings
 *.*project
 .settings

@@ -37,12 +37,34 @@ services:
       BACKEND_URL: "http://backend:50000"
       MODEL_DIR: "/app/pretrained_models/CosyVoice2-0.5B"
       INDIC_MODEL_DIR: "/app/pretrained_models/dhee-pravega-tts"
+      MAYA_URL: "${MAYA_URL:-}"
+      VOICESTUDIO_URL: "${VOICESTUDIO_URL:-}"
+      VOICESTUDIO_API_KEY: "${OMNIVOICE_API_KEY:-}"
       PYTHONIOENCODING: "utf-8"
     volumes:
       - ./Voices:/app/Voices:ro
       - ./docker-logs:/app/logs
     ports: ["50001:50001"]
-    depends_on:
-      backend:
-        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
+
+  voicestudio:
+    profiles: ["voicestudio"]
+    image: ghcr.io/debpalash/voicestudio:stable
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      OMNIVOICE_DATA_DIR: "/app/omnivoice_data"
+      OMNIVOICE_TTS_BACKEND: "omnivoice"
+      OMNIVOICE_ALLOWED_HOSTS: "voicestudio"
+    volumes:
+      - voicestudio-data:/app/omnivoice_data
+    ports:
+      - "127.0.0.1:3900:3900"
+    gpus: all
+    restart: unless-stopped
+
+volumes:
+  voicestudio-data:
