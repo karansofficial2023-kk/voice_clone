@@ -1,0 +1,48 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: cosyvoice-custom:latest
+    command: ["/app/docker/backend.sh"]
+    environment:
+      BACKEND_PORT: "50000"
+      MODEL_DIR: "/app/pretrained_models/CosyVoice2-0.5B"
+      INDIC_MODEL_DIR: "/app/pretrained_models/dhee-pravega-tts"
+      PYTHONIOENCODING: "utf-8"
+    volumes:
+      - ./pretrained_models:/app/pretrained_models:ro
+      - ./Voices:/app/Voices:ro
+      - ./docker-logs:/app/logs
+    ports:
+      - "127.0.0.1:50000:50000"
+    expose: ["50000"]
+    gpus: all
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:50000/config', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+
+  blue:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: cosyvoice-custom:latest
+    command: ["/app/docker/blue.sh"]
+    environment:
+      BLUE_PORT: "50001"
+      BACKEND_URL: "http://backend:50000"
+      MODEL_DIR: "/app/pretrained_models/CosyVoice2-0.5B"
+      INDIC_MODEL_DIR: "/app/pretrained_models/dhee-pravega-tts"
+      PYTHONIOENCODING: "utf-8"
+    volumes:
+      - ./Voices:/app/Voices:ro
+      - ./docker-logs:/app/logs
+    ports: ["50001:50001"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

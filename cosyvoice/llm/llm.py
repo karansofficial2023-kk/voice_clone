@@ -203,8 +203,13 @@ class TransformerLM(torch.nn.Module):
         lm_input = torch.concat([sos_emb, embedding, text, task_id_emb, prompt_speech_token_emb], dim=1)
 
         # 4. cal min/max_length
-        min_len = int((text_len - prompt_text_len) * min_token_text_ratio)
-        max_len = int((text_len - prompt_text_len) * max_token_text_ratio)
+        actual_text_tokens = max(1, int((text_len - prompt_text_len).item()))
+        # A tiny minimum (often zero for short phrases) lets the decoder end
+        # before unstressed syllables or the last word. Keep a bounded speech
+        # floor, while retaining the model's existing upper limit.
+        min_len = max(int(actual_text_tokens * min_token_text_ratio),
+                      min(int(actual_text_tokens * 3.5), 25))
+        max_len = max(min_len + 1, int(actual_text_tokens * max_token_text_ratio))
 
         # 5. step by step decode
         out_tokens = []
@@ -497,8 +502,10 @@ class Qwen2LM(TransformerLM):
         lm_input = torch.concat([sos_emb, text_emb, task_id_emb, prompt_speech_token_emb], dim=1)
 
         # 4. cal min/max_length
-        min_len = int((text_len - prompt_text_len) * min_token_text_ratio)
-        max_len = int((text_len - prompt_text_len) * max_token_text_ratio)
+        actual_text_tokens = max(1, int((text_len - prompt_text_len).item()))
+        min_len = max(int(actual_text_tokens * min_token_text_ratio),
+                      min(int(actual_text_tokens * 3.5), 25))
+        max_len = max(min_len + 1, int(actual_text_tokens * max_token_text_ratio))
 
         # 5. step by step decode
         for token in self.inference_wrapper(lm_input, sampling, min_len, max_len, uuid):

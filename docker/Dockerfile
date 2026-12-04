@@ -1,51 +1,38 @@
-FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
-ARG VENV_NAME="cosyvoice"
-ENV VENV=$VENV_NAME
-ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+    DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app:/app/third_party/Matcha-TTS
 
-ENV DEBIAN_FRONTEND=noninteractive
-ENV PYTHONUNBUFFERED=1
-SHELL ["/bin/bash", "--login", "-c"]
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update -y --fix-missing
-RUN apt-get install -y git build-essential curl wget ffmpeg unzip git git-lfs sox libsox-dev && \
-    apt-get clean && \
-    git lfs install
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ffmpeg git git-lfs libsndfile1 libsox-dev sox wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && git lfs install
 
-# ==================================================================
-# conda install and conda forge channel as default
-# ------------------------------------------------------------------
-# Install miniforge
-RUN wget --quiet https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh -O ~/miniforge.sh && \
-    /bin/bash ~/miniforge.sh -b -p /opt/conda && \
-    rm ~/miniforge.sh && \
-    ln -s /opt/conda/etc/profile.d/conda.sh /etc/profile.d/conda.sh && \
-    echo "source /opt/conda/etc/profile.d/conda.sh" >> /opt/nvidia/entrypoint.d/100.conda.sh && \
-    echo "source /opt/conda/etc/profile.d/conda.sh" >> ~/.bashrc && \
-    echo "conda activate ${VENV}" >> /opt/nvidia/entrypoint.d/110.conda_default_env.sh && \
-    echo "conda activate ${VENV}" >> $HOME/.bashrc
+RUN wget -q https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh -O /tmp/miniforge.sh \
+    && bash /tmp/miniforge.sh -b -p /opt/conda \
+    && rm /tmp/miniforge.sh
 
-ENV PATH /opt/conda/bin:$PATH
+ENV PATH=/opt/conda/bin:/opt/conda/envs/cosyvoice/bin:$PATH
 
-RUN conda config --add channels conda-forge && \
-    conda config --set channel_priority strict
-# ------------------------------------------------------------------
-# ~conda
-# ==================================================================
+RUN conda create -y -n cosyvoice python=3.10 \
+    && conda run -n cosyvoice conda install -y -c conda-forge pynini=2.1.5 \
+    && conda clean -afy
 
-RUN conda create -y -n ${VENV} python=3.10
-ENV CONDA_DEFAULT_ENV=${VENV}
-ENV PATH /opt/conda/bin:/opt/conda/envs/${VENV}/bin:$PATH
+WORKDIR /app
+COPY requirements.txt /app/requirements.txt
+RUN conda run -n cosyvoice pip install \
+        --extra-index-url https://download.pytorch.org/whl/cu121 \
+        --extra-index-url https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/ \
+        -r /app/requirements.txt
 
-WORKDIR /workspace
+COPY . /app
+RUN chmod +x /app/docker/*.sh
 
-ENV PYTHONPATH="${PYTHONPATH}:/workspace/CosyVoice:/workspace/CosyVoice/third_party/Matcha-TTS"
-
-RUN git clone --recursive https://github.com/FunAudioLLM/CosyVoice.git
-
-RUN conda activate ${VENV} && conda install -y -c conda-forge pynini==2.1.5
-RUN conda activate ${VENV} && cd CosyVoice && \
-    pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host=mirrors.aliyun.com --no-cache-dir
-
-WORKDIR /workspace/CosyVoice
+EXPOSE 50000 50001
+CMD ["/app/docker/backend.sh"]
