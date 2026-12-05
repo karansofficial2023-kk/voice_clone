@@ -30,22 +30,6 @@ running them together.
 5. Keep GPU service ports private. Arrange HTTPS and user authentication before
    letting other people use the Blue UI across the internet.
 
-### Capacity to reserve
-
-| Resource | Practical starting target | Basis and limit |
-| --- | --- | --- |
-| SSD free space for all three engines | 100 GB minimum; 150 GB preferred | Local CosyVoice2 and Dhee model folders total 9.58 GiB (4.52 + 5.06). A prior Maya trial measured about 6.8 GiB for its environment and 5.5 GiB for its Hugging Face cache. VoiceStudio first downloads about 2.4 GB of OmniVoice weights; its container image, Docker build layers, caches, logs, and generated output add more. Actual used space must be measured on the server. |
-| System RAM | 32 GB recommended; 16 GB for a limited one-engine trial | Headroom for model loading, Docker, audio processing, and queued requests. This is a deployment recommendation, not a published minimum for the combined stack. |
-| NVIDIA GPU memory (VRAM) | 12 GB for one active engine at a time; start with 24 GB for a multi-user Maya trial | Maya documents a 9.2 GB one-seat loading peak plus roughly 0.5 GB CUDA context. VoiceStudio's OmniVoice recommends at least 6 GB dedicated VRAM. The total VRAM needed to keep all three engines loaded together has not been measured; use separate GPUs or measure before enabling them concurrently. |
-
-The saved reference recordings currently total only about 4 MB. At 24 kHz,
-mono PCM16, generated WAV is about 2.9 MB per minute: 1,000 retained minutes
-are about 2.9 GB before temporary copies. Put a retention limit on output.
-These measurements and estimates are explained further in
-[MAYA_LINUX_DEPLOYMENT_PLAN.md](MAYA_LINUX_DEPLOYMENT_PLAN.md), the
-[Maya model card](https://huggingface.co/maya-research/maya2-native), and the
-[VoiceStudio Docker guide](https://github.com/debpalash/VoiceStudio/blob/main/docs/install/docker.md).
-
 ## 2. Pull public code on the server
 
 Check that `https://github.com/karansofficial2023-kk/voice_clone` opens while
