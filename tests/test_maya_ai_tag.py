@@ -2,6 +2,8 @@
 
 import unittest
 
+import numpy as np
+
 import webui_blue
 
 
@@ -32,6 +34,16 @@ class MayaAiTagTest(unittest.TestCase):
         self.assertEqual(text, "The little bird smiled.")
         self.assertEqual(instruct, "[whispers]")
         self.assertEqual(preset, "🤫 Soft / Gentle Whisper")
+
+    def test_rathi_ai_expression_preserves_all_spoken_segments(self):
+        rate = 1000
+        speech = np.full(300, 0.2, dtype=np.float32)
+        original = np.concatenate([speech, np.zeros(200, dtype=np.float32), speech,
+                                   np.zeros(200, dtype=np.float32), speech])
+        result = webui_blue._rathi_ai_expression(original, rate, "📖 Warm Storyteller")
+        self.assertGreater(len(result), len(original))
+        self.assertEqual(np.count_nonzero(result), np.count_nonzero(original))
+        self.assertFalse(np.array_equal(result[:300], original[:300]))
 
 
 if __name__ == "__main__":

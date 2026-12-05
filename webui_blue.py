@@ -75,6 +75,7 @@ MAYA_LANGUAGES = {"English": "en", "Tamil": "ta", "Telugu": "te", "Hindi": "hi",
 
 MAYA_PRESET_TAGS = {
     "Custom / Neutral (From Reference)": "",
+    "✨ AI Expression (Rathi)": "",
     "😊 Happy / Joyful": "[excited]",
     "😢 Sad / Melancholic": "[sad]",
     "😡 Angry / Furious": "[angry]",
@@ -140,6 +141,57 @@ def _maya_clean_text(text):
     return cleaned.strip()
 
 
+def _rathi_ai_expression(audio, rate, mood):
+    """Add phrase dynamics and pauses without regenerating or removing spoken words."""
+    signal = np.asarray(audio, dtype=np.float32).copy()
+    if signal.ndim != 1 or len(signal) < rate:
+        return signal
+    frame = max(1, rate // 100)
+    level = np.array([np.sqrt(np.mean(chunk * chunk)) for chunk in
+                      (signal[i:i + frame] for i in range(0, len(signal), frame))])
+    quiet = level < max(0.004, float(np.max(level)) * 0.045)
+    gaps = []
+    start = None
+    for index, is_quiet in enumerate(np.r_[quiet, False]):
+        if is_quiet and start is None:
+            start = index
+        elif not is_quiet and start is not None:
+            if 16 <= index - start and start > 20 and index < len(level) - 20:
+                gaps.append((start * frame, min(index * frame, len(signal))))
+            start = None
+
+    # Gentle dynamics affect loudness, not the reference voice's pitch or phonemes.
+    if "Happy" in mood or "Joyful" in mood:
+        gains = (0.94, 1.12, 1.04, 1.18, 1.02)
+    elif "Sad" in mood or "Melancholic" in mood:
+        gains = (0.88, 0.96, 0.83, 1.02, 0.90)
+    elif "Angry" in mood or "Loud" in mood:
+        gains = (1.02, 1.16, 1.04, 1.20, 1.08)
+    else:
+        gains = (0.92, 1.08, 0.95, 1.13, 0.98)
+    boundaries = [0] + [int((a + b) / 2) for a, b in gaps[:4]] + [len(signal)]
+    for index, (a, b) in enumerate(zip(boundaries, boundaries[1:])):
+        if b > a:
+            contour = 0.94 + 0.16 * np.sin(np.linspace(0, np.pi, b - a, dtype=np.float32))
+            signal[a:b] *= gains[min(index, len(gains) - 1)] * contour
+    peak = float(np.max(np.abs(signal)))
+    if peak > 0.96:
+        signal *= 0.96 / peak
+
+    # Extend existing quiet gaps only, so pauses cannot split a spoken word.
+    if gaps:
+        insertions = [int((a + b) / 2) for a, b in gaps[:4]]
+        pause = np.zeros(int(rate * 0.09), dtype=np.float32)
+        pieces = []
+        previous = 0
+        for position in insertions:
+            pieces.extend((signal[previous:position], pause))
+            previous = position
+        pieces.append(signal[previous:])
+        signal = np.concatenate(pieces)
+    return signal
+
+
 def _maya_segments(text):
     """Isolate styled sentences so an early stop cannot drop the rest of a story."""
     match = re.match(r"^(\[[a-z ]+\])\s+", text)
@@ -195,6 +247,12 @@ def _maya_synthesize(maya_url, text, prompt_text, prompt_wav, language, seed, sp
     text = _maya_clean_text(text)
     if not text:
         raise gr.Error("Enter words to synthesize after removing formatting tags.")
+    if emotion == "✨ AI Expression (Rathi)" and voice_choice != "Tamil - Rathi":
+        raise gr.Error("AI Expression (Rathi) requires the Tamil - Rathi voice.")
+    ai_rathi = emotion == "✨ AI Expression (Rathi)"
+    ai_mood = instruction if ai_rathi else ""
+    if ai_rathi:
+        emotion, instruction = "Custom / Neutral (From Reference)", ""
     text = _maya_styled_text(text, emotion, instruction)
     lang = MAYA_LANGUAGES.get(language) or _detect_language(text)
     reference_label = (voice_choice or "").split(" - ", 1)[0]
@@ -249,6 +307,9 @@ def _maya_synthesize(maya_url, text, prompt_text, prompt_wav, language, seed, sp
         gap = np.zeros(2400, dtype=np.float32)
         combined = np.concatenate([piece for clip in clips for piece in (clip, gap)])[:-len(gap)]
         sf.write(output_path, combined, 24000, subtype="PCM_16")
+    if ai_rathi:
+        original, rate = sf.read(output_path, dtype="float32")
+        sf.write(output_path, _rathi_ai_expression(original, rate, ai_mood), rate, subtype="PCM_16")
     return output_path
 
 
@@ -468,6 +529,7 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
 
     preset_map = {
         "Custom / Neutral (From Reference)": "",
+        "✨ AI Expression (Rathi)": "",
         "😊 Happy / Joyful": "You are a helpful assistant. 请非常开心地说一句话。<|endofprompt|>",
         "😢 Sad / Melancholic": "You are a helpful assistant. 请非常伤心地说一句话。<|endofprompt|>",
         "😡 Angry / Furious": "You are a helpful assistant. 请非常生气地说一句话。<|endofprompt|>",
@@ -572,7 +634,7 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
                 generate_button = gr.Button("🎙️ Generate Audio", variant="primary", size="lg", elem_id="gen-btn")
                 audio_output = gr.Audio(label="Generated Speech", autoplay=True, elem_id="out-audio")
 
-        def on_auto_tag(text, current_mode, current_engine):
+        def on_auto_tag(text, current_mode, current_engine, voice_choice):
             webui.validate_tts_text(text)
             if current_engine == "VoiceStudio":
                 raise gr.Error("AI Auto-Tag uses CosyVoice markup. Choose neutral or whisper for VoiceStudio.")
@@ -581,15 +643,18 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
             new_mode = current_mode if current_mode in active_modes else '3s Rapid Voice Clone'
             if current_engine == "Maya 2 Native":
                 safe_text, maya_instr, preset, suggested = _maya_ai_tag_result(source_text, instr)
+                if voice_choice == "Tamil - Rathi" and _detect_language(safe_text) == "ta":
+                    gr.Info(f"Rathi AI Expression: {suggested}. Using safe phrase emphasis and pauses to keep every spoken word.")
+                    return safe_text, suggested, gr.update(value="✨ AI Expression (Rathi)"), new_mode
                 if preset == "Custom / Neutral (From Reference)" and suggested != preset:
-                    gr.Info(f"AI suggests {suggested}. Kept native-language text and Rathi-style voice neutral for clearer pronunciation; choose the preset manually to try it.")
+                    gr.Info(f"AI suggests {suggested}. Kept native-language text neutral for clearer pronunciation; choose the preset manually to try it.")
                 return safe_text, maya_instr, gr.update(value=preset), new_mode
             matched = _match_preset_label(instr)
             return tagged, instr, gr.update(value=matched), new_mode
 
         auto_tag_btn.click(
             fn=on_auto_tag,
-            inputs=[tts_text, mode_checkbox_group, engine],
+            inputs=[tts_text, mode_checkbox_group, engine, saved_voice_dropdown],
             outputs=[tts_text, instruct_text, emotion_preset, mode_checkbox_group]
         )
 
@@ -620,7 +685,7 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
         def on_preset_select(choice, text, current_mode, current_engine):
             new_mode = current_mode if current_mode in active_modes else '3s Rapid Voice Clone'
             if current_engine == "Maya 2 Native":
-                instr = MAYA_PRESET_TAGS.get(choice, "")
+                instr = "📖 Warm Storyteller" if choice == "✨ AI Expression (Rathi)" else MAYA_PRESET_TAGS.get(choice, "")
             elif current_engine == "VoiceStudio":
                 instr = "whisper" if choice == "🤫 Soft / Gentle Whisper" else ""
             else:
@@ -656,6 +721,8 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
         def synthesize(tts_text, mode_checkbox_group, prompt_text, prompt_wav, instruct_text, seed, speed,
                        engine, language, emotion_preset, saved_voice_choice):
             webui.validate_tts_text(tts_text)
+            if emotion_preset == "✨ AI Expression (Rathi)" and engine != "Maya 2 Native":
+                raise gr.Error("Rathi AI Expression requires the Maya 2 Native engine.")
             prompt_text, prompt_wav = _selected_reference(saved_voice_choice, prompt_text, prompt_wav)
             if engine == "Maya 2 Native":
                 try:
