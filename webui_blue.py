@@ -48,6 +48,15 @@ def _match_preset_label(instruction_text):
     return "Custom / Neutral (From Reference)"
 
 
+def _maya_ai_tag_result(text, instruction):
+    """Keep Maya's speakable text exact; suggest styles without forcing Indic drift."""
+    clean_text = _maya_clean_text(text)
+    suggested = _match_preset_label(instruction)
+    if _detect_language(clean_text) != "en":
+        return clean_text, "", "Custom / Neutral (From Reference)", suggested
+    return clean_text, MAYA_PRESET_TAGS.get(suggested, ""), suggested, suggested
+
+
 def _backend_is_up(backend_url):
     base = backend_url.rstrip('/')
     for path in ("/config", "/"):
@@ -96,6 +105,8 @@ def _maya_styled_text(text, emotion, instruction):
     if emotion not in MAYA_PRESET_TAGS:
         raise gr.Error("Choose a listed Maya emotion preset.")
     tag = MAYA_PRESET_TAGS[emotion]
+    if instruction and ("<|endofprompt|>" in instruction or "You are a helpful assistant." in instruction):
+        instruction = ""  # Stale CosyVoice instructions are not Maya style tags.
     if not tag and instruction and instruction.strip():
         value = instruction.strip().lower()
         if value in MAYA_CUSTOM_TAGS:
@@ -120,10 +131,12 @@ def _maya_styled_text(text, emotion, instruction):
 def _maya_clean_text(text):
     """Convert familiar studio tags and remove markup Maya cannot speak."""
     cleaned = html.unescape(text or "")
+    cleaned = re.sub(r"<\s*/?\s*strong\s*>", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<\s*/?\s*laughter\s*>", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[(?:laughter|laugh|sigh|breath|breathing|cough)\]", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;!?।॥])", r"\1", cleaned)
     return cleaned.strip()
 
 
@@ -563,9 +576,15 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
             webui.validate_tts_text(text)
             if current_engine == "VoiceStudio":
                 raise gr.Error("AI Auto-Tag uses CosyVoice markup. Choose neutral or whisper for VoiceStudio.")
-            tagged, instr = webui.auto_tag_text_with_llm(text)
-            matched = _match_preset_label(instr)
+            source_text = _maya_clean_text(text) if current_engine == "Maya 2 Native" else text
+            tagged, instr = webui.auto_tag_text_with_llm(source_text, announce=current_engine != "Maya 2 Native")
             new_mode = current_mode if current_mode in active_modes else '3s Rapid Voice Clone'
+            if current_engine == "Maya 2 Native":
+                safe_text, maya_instr, preset, suggested = _maya_ai_tag_result(source_text, instr)
+                if preset == "Custom / Neutral (From Reference)" and suggested != preset:
+                    gr.Info(f"AI suggests {suggested}. Kept native-language text and Rathi-style voice neutral for clearer pronunciation; choose the preset manually to try it.")
+                return safe_text, maya_instr, gr.update(value=preset), new_mode
+            matched = _match_preset_label(instr)
             return tagged, instr, gr.update(value=matched), new_mode
 
         auto_tag_btn.click(
@@ -617,14 +636,14 @@ def build_and_launch(port=50001, backend_url="http://localhost:50000", standalon
         def on_engine_change(chosen):
             if chosen == "Maya 2 Native":
                 return gr.update(value="", label="Maya Style Tag (Optional — Best Effort)",
-                                 placeholder="Choose a preset or enter [whispers], [sad], [excited], etc.")
+                                 placeholder="Choose a preset or enter [whispers], [sad], [excited], etc."), gr.update(value="✨ AI Mood Check")
             if chosen == "VoiceStudio":
                 return gr.update(value="", label="VoiceStudio Style (Optional)",
-                                 placeholder="Neutral matches the reference; whisper is supported.")
+                                 placeholder="Neutral matches the reference; whisper is supported."), gr.update(value="✨ AI Auto-Tag")
             return gr.update(value="", label="Style / Emotion Instruction (Optional — English Only)",
-                             placeholder="Choose a preset or enter a CosyVoice style instruction.")
+                             placeholder="Choose a preset or enter a CosyVoice style instruction."), gr.update(value="✨ AI Auto-Tag")
 
-        engine.change(fn=on_engine_change, inputs=[engine], outputs=[instruct_text])
+        engine.change(fn=on_engine_change, inputs=[engine], outputs=[instruct_text, auto_tag_btn])
 
         def refresh_voices_on_load():
             voices = webui.get_saved_voices()

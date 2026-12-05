@@ -274,7 +274,7 @@ def _sanitize_llm_tags(tagged, original_text):
     return tagged
 
 
-def auto_tag_text_with_llm(text):
+def auto_tag_text_with_llm(text, announce=True):
     validate_tts_text(text)
 
     emotion_instructions = {
@@ -350,7 +350,8 @@ Return JSON only:
                 if instruction != '' and '<|endofprompt|>' not in instruction:
                     instruction += '<|endofprompt|>'
 
-                gr.Info(f"✨ AI Auto-Tagged as [{emo}] using local Ollama ({model_name})!")
+                if announce:
+                    gr.Info(f"✨ AI Auto-Tagged as [{emo}] using local Ollama ({model_name})!")
                 return tagged, instruction
         except Exception as e:
             logging.warning(f"Ollama auto-tag with {model_name} failed: {e}")
@@ -375,7 +376,8 @@ Return JSON only:
     else:
         instruction = emotion_instructions["Storyteller"]
         emo = "Storyteller"
-    gr.Info(f"✨ Auto-tagged as [{emo}] using heuristic analyzer.")
+    if announce:
+        gr.Info(f"✨ Auto-tagged as [{emo}] using heuristic analyzer.")
     return tagged, instruction
 
 
